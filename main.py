@@ -1,473 +1,408 @@
 #!/usr/bin/env python3
-"""THE WORLD -- front page for Friday 27 November 2026.
+"""Draw a newspaper front page for Friday 27 November 2026.
 
-Draws one newspaper front page summing up the world's news of
-27 November 2026 and writes it to /output/entry.png (or to the
-directory named by MAKEFUN_OUTPUT_DIR when set).
-
-Pure Python 3 standard library: no third-party packages, no network,
-no font files. The page is rasterised onto an RGB canvas with a small
-hand-written 5x7 bitmap font (each glyph is seven rows of five bits),
-then encoded as a PNG by hand (zlib plus the PNG chunk format).
-The program is fully deterministic: the same input always produces
-the same bytes, so two runs write identical files.
+Pure Python 3 standard library. Renders one 1024x1024 PNG,
+"THE WORLD", with the day's lead story (Brent crude near $96 as
+the Gulf war widens) plus five story cards, a world-in-brief row
+and a news ticker. Deterministic: same bytes on every run.
 """
 
 import os
 import struct
 import zlib
 
-W, H = 1024, 1024
+W = 1024
+H = 1024
 
-PAPER = (247, 242, 226)   # newsprint cream
-INK = (26, 22, 17)        # near-black
-RED = (168, 28, 28)       # headline red
-BLUE = (28, 74, 118)      # deep blue
-GREY = (112, 104, 90)     # muted grey
-PALE = (233, 225, 206)    # light panel
-GOLD = (178, 140, 54)     # gold accent
-TEAL = (22, 92, 82)       # teal accent
-SKY = (205, 228, 238)     # pale sky
-SEA = (38, 92, 126)       # sea blue
-DEEPSEA = (18, 58, 88)    # deep sea
-FLAME = (216, 108, 28)    # flame orange
-SMOKE = (120, 114, 102)   # smoke grey
-DARK = (56, 50, 42)       # dark silhouette
+# --- palette -------------------------------------------------------
+PAPER = (247, 243, 232)
+INK = (18, 18, 18)
+RED = (178, 34, 28)
+NAVY = (24, 52, 96)
+TEAL = (18, 96, 92)
+GOLD = (196, 148, 44)
+GREY = (110, 108, 100)
+LIGHT = (232, 226, 210)
+SKY = (176, 208, 224)
+SEA = (34, 84, 120)
+SAND = (214, 186, 130)
+FLAME = (232, 120, 32)
+WHITE = (255, 255, 255)
+CREAM = (252, 248, 236)
 
-# ------------------------------------------------------------------ font --
-# A 5x7 bitmap font. Each glyph is a tuple of seven integers; each
-# integer holds one row of five pixels, bit 4 being the leftmost pixel.
-# Uppercase, lowercase, digits and the punctuation the page needs.
+# --- canvas --------------------------------------------------------
+CANVAS = bytearray(W * H * 3)
+
+
+def new_canvas():
+    for i in range(0, len(CANVAS), 3):
+        CANVAS[i] = PAPER[0]
+        CANVAS[i + 1] = PAPER[1]
+        CANVAS[i + 2] = PAPER[2]
+
+
+def put(x, y, col):
+    if 0 <= x < W and 0 <= y < H:
+        i = (y * W + x) * 3
+        CANVAS[i] = col[0]
+        CANVAS[i + 1] = col[1]
+        CANVAS[i + 2] = col[2]
+
+
+def fill_rect(x, y, w, h, col):
+    x0 = max(0, x)
+    y0 = max(0, y)
+    x1 = min(W, x + w)
+    y1 = min(H, y + h)
+    for yy in range(y0, y1):
+        base = (yy * W + x0) * 3
+        for xx in range(x0, x1):
+            i = base + (xx - x0) * 3
+            CANVAS[i] = col[0]
+            CANVAS[i + 1] = col[1]
+            CANVAS[i + 2] = col[2]
+
+
+def hline(x, y, w, col, thick=1):
+    fill_rect(x, y, w, thick, col)
+
+
+def vline(x, y, h, col, thick=1):
+    fill_rect(x, y, thick, h, col)
+
+
+def rect_outline(x, y, w, h, col, thick=2):
+    hline(x, y, w, col, thick)
+    hline(x, y + h - thick, w, col, thick)
+    vline(x, y, h, col, thick)
+    vline(x + w - thick, y, h, col, thick)
+
+
+def disc(cx, cy, r, col):
+    for dy in range(-r, r + 1):
+        dx = int((r * r - dy * dy) ** 0.5)
+        for xx in range(cx - dx, cx + dx + 1):
+            put(xx, cy + dy, col)
+
+
+def tri(x0, y0, x1, y1, x2, y2, col):
+    pts = sorted([(x0, y0), (x1, y1), (x2, y2)], key=lambda p: p[1])
+    (ax, ay), (bx, by), (cx, cy) = pts
+    for y in range(ay, cy + 1):
+        xs = []
+        for (px, py), (qx, qy) in (((ax, ay), (bx, by)),
+                                   ((bx, by), (cx, cy)),
+                                   ((ax, ay), (cx, cy))):
+            if py == qy:
+                continue
+            if min(py, qy) <= y <= max(py, qy):
+                t = (y - py) / (qy - py)
+                xs.append(px + t * (qx - px))
+        if len(xs) >= 2:
+            for xx in range(int(min(xs)), int(max(xs)) + 1):
+                put(xx, y, col)
+
+
+# --- bitmap font: 5x7 glyphs, drawn from scratch -------------------
+# Each glyph is 7 rows of 5 characters; '#' is ink, '.' is empty.
 FONT = {
-    "A": (0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11),
-    "B": (0x1E, 0x11, 0x11, 0x1E, 0x11, 0x11, 0x1E),
-    "C": (0x0E, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0E),
-    "D": (0x1E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x1E),
-    "E": (0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x1F),
-    "F": (0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x10),
-    "G": (0x0E, 0x11, 0x10, 0x17, 0x11, 0x11, 0x0F),
-    "H": (0x11, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11),
-    "I": (0x0E, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E),
-    "J": (0x07, 0x02, 0x02, 0x02, 0x02, 0x12, 0x0C),
-    "K": (0x11, 0x12, 0x14, 0x18, 0x14, 0x12, 0x11),
-    "L": (0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1F),
-    "M": (0x11, 0x1B, 0x15, 0x15, 0x11, 0x11, 0x11),
-    "N": (0x11, 0x19, 0x15, 0x13, 0x11, 0x11, 0x11),
-    "O": (0x0E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E),
-    "P": (0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10, 0x10),
-    "Q": (0x0E, 0x11, 0x11, 0x11, 0x15, 0x12, 0x0D),
-    "R": (0x1E, 0x11, 0x11, 0x1E, 0x14, 0x12, 0x11),
-    "S": (0x0F, 0x10, 0x10, 0x0E, 0x01, 0x01, 0x1E),
-    "T": (0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04),
-    "U": (0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E),
-    "V": (0x11, 0x11, 0x11, 0x11, 0x11, 0x0A, 0x04),
-    "W": (0x11, 0x11, 0x11, 0x15, 0x15, 0x15, 0x0A),
-    "X": (0x11, 0x11, 0x0A, 0x04, 0x0A, 0x11, 0x11),
-    "Y": (0x11, 0x11, 0x0A, 0x04, 0x04, 0x04, 0x04),
-    "Z": (0x1F, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1F),
-    "0": (0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E),
-    "1": (0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E),
-    "2": (0x0E, 0x11, 0x01, 0x06, 0x08, 0x10, 0x1F),
-    "3": (0x1F, 0x02, 0x04, 0x02, 0x01, 0x11, 0x0E),
-    "4": (0x02, 0x06, 0x0A, 0x12, 0x1F, 0x02, 0x02),
-    "5": (0x1F, 0x10, 0x1E, 0x01, 0x01, 0x11, 0x0E),
-    "6": (0x06, 0x08, 0x10, 0x1E, 0x11, 0x11, 0x0E),
-    "7": (0x1F, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08),
-    "8": (0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E),
-    "9": (0x0E, 0x11, 0x11, 0x0F, 0x01, 0x02, 0x0C),
+    "A": (".###.", "#...#", "#...#", "#####", "#...#", "#...#", "#...#"),
+    "B": ("####.", "#...#", "#...#", "####.", "#...#", "#...#", "####."),
+    "C": (".####", "#....", "#....", "#....", "#....", "#....", ".####"),
+    "D": ("####.", "#...#", "#...#", "#...#", "#...#", "#...#", "####."),
+    "E": ("#####", "#....", "#....", "####.", "#....", "#....", "#####"),
+    "F": ("#####", "#....", "#....", "####.", "#....", "#....", "#...."),
+    "G": (".####", "#....", "#....", "#.###", "#...#", "#...#", ".###."),
+    "H": ("#...#", "#...#", "#...#", "#####", "#...#", "#...#", "#...#"),
+    "I": (".###.", "..#..", "..#..", "..#..", "..#..", "..#..", ".###."),
+    "J": ("..###", "...#.", "...#.", "...#.", "...#.", "#..#.", ".##.."),
+    "K": ("#...#", "#..#.", "#.#..", "##...", "#.#..", "#..#.", "#...#"),
+    "L": ("#....", "#....", "#....", "#....", "#....", "#....", "#####"),
+    "M": ("#...#", "##.##", "#.#.#", "#.#.#", "#...#", "#...#", "#...#"),
+    "N": ("#...#", "##..#", "#.#.#", "#..##", "#...#", "#...#", "#...#"),
+    "O": (".###.", "#...#", "#...#", "#...#", "#...#", "#...#", ".###."),
+    "P": ("####.", "#...#", "#...#", "####.", "#....", "#....", "#...."),
+    "Q": (".###.", "#...#", "#...#", "#...#", "#.#.#", "#..#.", ".##.#"),
+    "R": ("####.", "#...#", "#...#", "####.", "#.#..", "#..#.", "#...#"),
 }
-
 FONT.update({
-    "a": (0x00, 0x00, 0x0E, 0x01, 0x0F, 0x11, 0x0F),
-    "b": (0x10, 0x10, 0x16, 0x19, 0x11, 0x11, 0x1E),
-    "c": (0x00, 0x00, 0x0E, 0x11, 0x10, 0x11, 0x0E),
-    "d": (0x01, 0x01, 0x0D, 0x13, 0x11, 0x11, 0x0F),
-    "e": (0x00, 0x00, 0x0E, 0x11, 0x1F, 0x10, 0x0E),
-    "f": (0x06, 0x09, 0x08, 0x1E, 0x08, 0x08, 0x08),
-    "g": (0x00, 0x0F, 0x11, 0x11, 0x0F, 0x01, 0x0E),
-    "h": (0x10, 0x10, 0x16, 0x19, 0x11, 0x11, 0x11),
-    "i": (0x04, 0x00, 0x0C, 0x04, 0x04, 0x04, 0x0E),
-    "j": (0x02, 0x00, 0x06, 0x02, 0x02, 0x12, 0x0C),
-    "k": (0x10, 0x10, 0x12, 0x14, 0x18, 0x14, 0x12),
-    "l": (0x0C, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E),
-    "m": (0x00, 0x00, 0x1A, 0x15, 0x15, 0x15, 0x15),
-    "n": (0x00, 0x00, 0x16, 0x19, 0x11, 0x11, 0x11),
-    "o": (0x00, 0x00, 0x0E, 0x11, 0x11, 0x11, 0x0E),
-    "p": (0x00, 0x00, 0x16, 0x19, 0x11, 0x1E, 0x10),
-    "q": (0x00, 0x00, 0x0D, 0x13, 0x11, 0x0F, 0x01),
-    "r": (0x00, 0x00, 0x16, 0x19, 0x10, 0x10, 0x10),
-    "s": (0x00, 0x00, 0x0F, 0x10, 0x0E, 0x01, 0x1E),
-    "t": (0x08, 0x08, 0x1E, 0x08, 0x08, 0x08, 0x06),
-    "u": (0x00, 0x00, 0x11, 0x11, 0x11, 0x13, 0x0D),
-    "v": (0x00, 0x00, 0x11, 0x11, 0x11, 0x0A, 0x04),
-    "w": (0x00, 0x00, 0x11, 0x11, 0x15, 0x15, 0x0A),
-    "x": (0x00, 0x00, 0x11, 0x11, 0x0A, 0x11, 0x11),
-    "y": (0x00, 0x00, 0x11, 0x11, 0x0F, 0x01, 0x0E),
-    "z": (0x00, 0x00, 0x1F, 0x02, 0x04, 0x08, 0x1F),
-    " ": (0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00),
-    ".": (0x00, 0x00, 0x00, 0x00, 0x00, 0x0C, 0x0C),
-    ",": (0x00, 0x00, 0x00, 0x00, 0x0C, 0x04, 0x08),
-    ":": (0x00, 0x0C, 0x0C, 0x00, 0x0C, 0x0C, 0x00),
-    ";": (0x00, 0x0C, 0x0C, 0x00, 0x0C, 0x04, 0x08),
-    "!": (0x04, 0x04, 0x04, 0x04, 0x04, 0x00, 0x04),
-    "?": (0x0E, 0x11, 0x01, 0x02, 0x04, 0x00, 0x04),
-    "'": (0x04, 0x04, 0x08, 0x00, 0x00, 0x00, 0x00),
-    '"': (0x0A, 0x0A, 0x0A, 0x00, 0x00, 0x00, 0x00),
-    "-": (0x00, 0x00, 0x00, 0x1F, 0x00, 0x00, 0x00),
-    "$": (0x04, 0x0F, 0x14, 0x0E, 0x05, 0x1E, 0x04),
-    "%": (0x19, 0x1A, 0x02, 0x04, 0x08, 0x0B, 0x13),
-    "&": (0x0C, 0x12, 0x14, 0x08, 0x15, 0x12, 0x0D),
-    "(": (0x02, 0x04, 0x08, 0x08, 0x08, 0x04, 0x02),
-    ")": (0x08, 0x04, 0x02, 0x02, 0x02, 0x04, 0x08),
-    "/": (0x01, 0x01, 0x02, 0x04, 0x08, 0x10, 0x10),
-    "+": (0x00, 0x04, 0x04, 0x1F, 0x04, 0x04, 0x00),
-    "=": (0x00, 0x00, 0x1F, 0x00, 0x1F, 0x00, 0x00),
-    "*": (0x00, 0x04, 0x15, 0x0E, 0x15, 0x04, 0x00),
+    "S": (".####", "#....", "#....", ".###.", "....#", "....#", "####."),
+    "T": ("#####", "..#..", "..#..", "..#..", "..#..", "..#..", "..#.."),
+    "U": ("#...#", "#...#", "#...#", "#...#", "#...#", "#...#", ".###."),
+    "V": ("#...#", "#...#", "#...#", "#...#", "#...#", ".#.#.", "..#.."),
+    "W": ("#...#", "#...#", "#...#", "#.#.#", "#.#.#", "##.##", "#...#"),
+    "X": ("#...#", ".#.#.", "..#..", "..#..", "..#..", ".#.#.", "#...#"),
+    "Y": ("#...#", "#...#", ".#.#.", "..#..", "..#..", "..#..", "..#.."),
+    "Z": ("#####", "....#", "...#.", "..#..", ".#...", "#....", "#####"),
+    "0": (".###.", "#..##", "#.#.#", "##..#", "#...#", "#...#", ".###."),
+    "1": ("..#..", ".##..", "..#..", "..#..", "..#..", "..#..", ".###."),
+    "2": (".###.", "#...#", "....#", "...#.", "..#..", ".#...", "#####"),
+    "3": ("####.", "....#", "....#", ".###.", "....#", "....#", "####."),
+    "4": ("...#.", "..##.", ".#.#.", "#..#.", "#####", "...#.", "...#."),
+    "5": ("#####", "#....", "####.", "....#", "....#", "#...#", ".###."),
+    "6": (".###.", "#....", "#....", "####.", "#...#", "#...#", ".###."),
+    "7": ("#####", "....#", "...#.", "...#.", "..#..", "..#..", "..#.."),
+    "8": (".###.", "#...#", "#...#", ".###.", "#...#", "#...#", ".###."),
+    "9": (".###.", "#...#", "#...#", ".####", "....#", "....#", ".###."),
+    " ": (".....", ".....", ".....", ".....", ".....", ".....", "....."),
+    ".": (".....", ".....", ".....", ".....", ".....", ".##..", ".##.."),
+    ",": (".....", ".....", ".....", ".....", ".##..", ".##..", ".#..."),
+    ":": (".....", ".##..", ".##..", ".....", ".##..", ".##..", "....."),
+    ";": (".....", ".##..", ".##..", ".....", ".##..", ".##..", ".#..."),
+    "'": ("..#..", "..#..", ".#...", ".....", ".....", ".....", "....."),
+    "$": ("..#..", ".####", "#.#.#", ".#.#.", "..#.#", "####.", "..#.."),
+    "%": ("#...#", "#..#.", "...#.", "..#..", ".#...", "#..#.", "#...#"),
+    "-": (".....", ".....", ".....", "#####", ".....", ".....", "....."),
+    "/": ("....#", "...#.", "...#.", "..#..", ".#...", ".#...", "#...."),
+    "(": ("...#.", "..#..", ".#...", ".#...", ".#...", "..#..", "...#."),
+    ")": (".#...", "..#..", "...#.", "...#.", "...#.", "..#..", ".#..."),
+    "!": ("..#..", "..#..", "..#..", "..#..", "..#..", ".....", "..#.."),
+    "?": (".###.", "#...#", "....#", "...#.", "..#..", ".....", "..#.."),
+    "&": (".##..", "#..#.", "#.#..", ".#...", "#.#.#", "#..#.", ".##.#"),
+    "+": (".....", "..#..", "..#..", "#####", "..#..", "..#..", "....."),
+    "=": (".....", ".....", "#####", ".....", "#####", ".....", "....."),
+    "_": (".....", ".....", ".....", ".....", ".....", ".....", "#####"),
+    "*": (".....", ".#.#.", "..#..", "#####", "..#..", ".#.#.", "....."),
+    "[": (".###.", ".#...", ".#...", ".#...", ".#...", ".#...", ".###."),
+    "]": (".###.", "...#.", "...#.", "...#.", "...#.", "...#.", ".###."),
+    "<": ("...#.", "..#..", ".#...", "#....", ".#...", "..#..", "...#."),
+    ">": (".#...", "..#..", "...#.", "....#", "...#.", "..#..", ".#..."),
+    '"': (".#.#.", ".#.#.", ".....", ".....", ".....", ".....", "....."),
+    "•": (".....", ".....", ".###.", ".###.", ".###.", ".....", "....."),
 })
 
 
-# ------------------------------------------------------------- canvas ----
-class Canvas:
-    """A plain RGB canvas backed by one bytearray."""
-
-    def __init__(self, width, height, colour):
-        self.w = width
-        self.h = height
-        self.px = bytearray(width * height * 3)
-        self.fill(colour)
-
-    def fill(self, colour):
-        r, g, b = colour
-        self.px[:] = bytes((r, g, b)) * (self.w * self.h)
-
-    def dot(self, x, y, colour):
-        if 0 <= x < self.w and 0 <= y < self.h:
-            i = (y * self.w + x) * 3
-            self.px[i], self.px[i + 1], self.px[i + 2] = colour
-
-    def fill_rect(self, x, y, w, h, colour):
-        x0 = max(0, x)
-        y0 = max(0, y)
-        x1 = min(self.w, x + w)
-        y1 = min(self.h, y + h)
-        if x1 <= x0 or y1 <= y0:
-            return
-        row = bytes(colour) * (x1 - x0)
-        for yy in range(y0, y1):
-            base = (yy * self.w + x0) * 3
-            self.px[base:base + len(row)] = row
-
-    def rule_h(self, x, y, w, colour, thick=1):
-        self.fill_rect(x, y, w, thick, colour)
-
-    def rule_v(self, x, y, h, colour, thick=1):
-        self.fill_rect(x, y, thick, h, colour)
-
-    def border(self, x, y, w, h, colour, thick=1):
-        self.rule_h(x, y, w, colour, thick)
-        self.rule_h(x, y + h - thick, w, colour, thick)
-        self.rule_v(x, y, h, colour, thick)
-        self.rule_v(x + w - thick, y, h, colour, thick)
-
-    def circle(self, cx, cy, r, colour):
-        for dy in range(-r, r + 1):
-            dx = int((r * r - dy * dy) ** 0.5)
-            for xx in range(cx - dx, cx + dx + 1):
-                self.dot(xx, cy + dy, colour)
-
-    def tri(self, x0, y0, x1, y1, x2, y2, colour):
-        """Fill a triangle by scanning its rows."""
-        ys = sorted((y0, y1, y2))
-        for y in range(ys[0], ys[2] + 1):
-            xs = []
-            for (ax, ay, bx, by) in ((x0, y0, x1, y1),
-                                     (x1, y1, x2, y2),
-                                     (x2, y2, x0, y0)):
-                if ay == by:
-                    continue
-                if min(ay, by) <= y < max(ay, by):
-                    xs.append(ax + (bx - ax) * (y - ay) / (by - ay))
-            if len(xs) >= 2:
-                xa, xb = int(min(xs)), int(max(xs))
-                for x in range(xa, xb + 1):
-                    self.dot(x, y, colour)
-
-    def segment(self, x0, y0, x1, y1, colour, thick=1):
-        steps = max(abs(x1 - x0), abs(y1 - y0), 1)
-        for i in range(steps + 1):
-            t = i / steps
-            x = int(round(x0 + (x1 - x0) * t))
-            y = int(round(y0 + (y1 - y0) * t))
-            self.fill_rect(x - thick // 2, y - thick // 2,
-                           thick, thick, colour)
+def glyph(ch):
+    ch = ch.upper()
+    if ch in FONT:
+        return FONT[ch]
+    if ch in "’‘":
+        return FONT["'"]
+    if ch in "—–":
+        return FONT["-"]
+    return FONT[" "]
 
 
-# -------------------------------------------------------------- text -----
-def glyph_width(text, scale):
-    """Pixel width of text at the given scale (6 units per glyph)."""
-    if not text:
-        return 0
-    return (len(text) * 6 - 1) * scale
+def text_w(s, scale):
+    return len(s) * 6 * scale - scale
 
 
-def put_text(cv, x, y, text, scale, colour):
-    """Draw text with its top-left corner at (x, y). Unknown glyphs
-    are skipped (treated as a blank)."""
+def draw_text(x, y, s, scale, col):
     cx = x
-    for ch in text:
-        glyph = FONT.get(ch)
-        if glyph is not None:
-            for row, bits in enumerate(glyph):
-                for col in range(5):
-                    if bits & (1 << (4 - col)):
-                        cv.fill_rect(cx + col * scale, y + row * scale,
-                                     scale, scale, colour)
+    for ch in s:
+        g = glyph(ch)
+        for r in range(7):
+            row = g[r]
+            for c in range(5):
+                if row[c] == "#":
+                    fill_rect(cx + c * scale, y + r * scale, scale, scale, col)
         cx += 6 * scale
-    return cx - x - scale if text else 0
+    return cx
 
 
-def put_centred(cv, cx, y, text, scale, colour):
-    put_text(cv, cx - glyph_width(text, scale) // 2, y, text, scale, colour)
+def draw_text_c(x, y, w, s, scale, col):
+    tw = text_w(s, scale)
+    draw_text(x + (w - tw) // 2, y, s, scale, col)
 
 
-def wrap_lines(text, max_width, scale):
-    """Greedy word wrap; returns a list of lines fitting max_width."""
+def wrap(s, max_w, scale):
+    """Greedy word wrap; returns a list of lines that fit max_w."""
+    words = s.split(" ")
     lines = []
-    for paragraph in text.split("\n"):
-        words = paragraph.split(" ")
-        line = ""
-        for word in words:
-            trial = word if not line else line + " " + word
-            if glyph_width(trial, scale) <= max_width or not line:
-                line = trial
-            else:
-                lines.append(line)
-                line = word
-        if line:
-            lines.append(line)
+    cur = ""
+    for word in words:
+        trial = word if not cur else cur + " " + word
+        if text_w(trial, scale) <= max_w or not cur:
+            cur = trial
+        else:
+            lines.append(cur)
+            cur = word
+    if cur:
+        lines.append(cur)
     return lines
 
 
-def put_para(cv, x, y, text, max_width, scale, colour, leading=None):
-    """Draw a wrapped paragraph; returns the y just below the last line."""
+def para(x, y, w, s, scale, col, leading=None):
+    """Draw wrapped paragraph; returns y just below the last line."""
     if leading is None:
         leading = 9 * scale
-    for line in wrap_lines(text, max_width, scale):
-        put_text(cv, x, y, line, scale, colour)
+    for line in wrap(s, w, scale):
+        draw_text(x, y, line, scale, col)
         y += leading
     return y
 
 
-# -------------------------------------------------------- illustration ---
-def draw_gulf(cv, x, y, w, h):
-    """The Strait of Hormuz on a tense day: a tanker crossing a
-    narrow sea, a mine blast throwing up flame and smoke, a refinery
-    on the far shore, and a rising oil-price line. Drawn inside the
-    box (x, y, w, h)."""
-    cv.fill_rect(x, y, w, h, SKY)
-    # hazy sun
-    cv.circle(x + 52, y + 42, 26, GOLD)
-    cv.circle(x + 52, y + 42, 17, (233, 198, 96))
-    # clouds
-    cv.fill_rect(x + 128, y + 20, 96, 12, (242, 246, 248))
-    cv.fill_rect(x + 146, y + 10, 62, 12, (242, 246, 248))
-    cv.fill_rect(x + 250, y + 44, 80, 10, (238, 242, 244))
-    # far shore with refinery towers (shore band: rel y 150..178)
-    shore_y = y + h - 90
-    cv.fill_rect(x, shore_y, w, 28, DARK)
-    cv.fill_rect(x, shore_y, w, 4, INK)
-    cv.fill_rect(x + 236, shore_y - 56, 22, 56, INK)
-    cv.fill_rect(x + 236, shore_y - 62, 22, 6, INK)
-    cv.fill_rect(x + 266, shore_y - 40, 18, 40, INK)
-    cv.fill_rect(x + 292, shore_y - 28, 14, 28, INK)
-    cv.fill_rect(x + 314, shore_y - 68, 12, 68, SMOKE)
-    cv.circle(x + 320, shore_y - 76, 9, SMOKE)
-    cv.circle(x + 330, shore_y - 88, 11, (196, 190, 174))
-    # sea (rel y 178..240)
-    sea_y = shore_y + 28
-    cv.fill_rect(x, sea_y, w, h - (sea_y - y), SEA)
-    cv.fill_rect(x, sea_y, w, 3, DEEPSEA)
-    for wx in range(x + 12, x + w - 20, 46):
-        cv.fill_rect(wx, sea_y + 12, 30, 3, DEEPSEA)
-    for wx in range(x + 30, x + w - 20, 52):
-        cv.fill_rect(wx, sea_y + 26, 34, 3, DEEPSEA)
-    # tanker crossing left to right
-    hull_y = sea_y + 18
-    cv.fill_rect(x + 18, hull_y, 168, 26, INK)
-    cv.fill_rect(x + 18, hull_y, 168, 5, RED)
-    cv.fill_rect(x + 150, hull_y - 22, 36, 22, PAPER)
-    cv.fill_rect(x + 150, hull_y - 22, 36, 4, RED)
-    cv.fill_rect(x + 30, hull_y - 16, 100, 16, (196, 60, 44))
-    cv.fill_rect(x + 30, hull_y - 16, 100, 4, RED)
-    # mine blast in the open sea, clear of the tanker and the shore
-    bx, by = x + 300, sea_y + 34
-    cv.circle(bx, by - 26, 10, FLAME)
-    cv.circle(bx, by - 26, 5, (242, 184, 64))
-    cv.tri(bx - 22, by + 2, bx + 22, by + 2, bx, by - 34, FLAME)
-    cv.tri(bx - 12, by + 2, bx + 12, by + 2, bx, by - 22, (242, 184, 64))
-    cv.circle(bx, by + 2, 5, INK)
-    cv.segment(bx - 4, by + 2, bx - 12, by + 2, INK, 2)
-    cv.segment(bx + 4, by + 2, bx + 12, by + 2, INK, 2)
-    # spray
-    cv.segment(bx - 26, by, bx - 40, by - 18, PAPER, 3)
-    cv.segment(bx + 26, by, bx + 40, by - 16, PAPER, 3)
-    # rising price line across the sky
-    cv.segment(x + 16, y + h - 108, x + 120, y + h - 128, RED, 5)
-    cv.segment(x + 120, y + h - 128, x + 210, y + h - 148, RED, 5)
-    cv.segment(x + 210, y + h - 148, x + 296, y + h - 172, RED, 5)
-    cv.tri(x + 296, y + h - 172, x + 274, y + h - 168,
-           x + 288, y + h - 150, RED)
-
-
-def story_block(cv, x, y, w, kicker, heads, body, kicker_colour=RED):
-    """A kicker line, headline lines (scale 3) and a wrapped body
-    paragraph (scale 2). Returns the y below the block."""
-    put_text(cv, x, y, kicker, 2, kicker_colour)
-    y += 22
-    for head in heads:
-        put_text(cv, x, y, head, 3, INK)
-        y += 30
-    y += 4
-    y = put_para(cv, x, y, body, w, 2, INK)
-    return y
-
-
-# -------------------------------------------------------------- page -----
-def build_page():
-    cv = Canvas(W, H, PAPER)
-    # outer frame
-    cv.border(10, 10, W - 20, H - 20, INK, 3)
-    cv.border(18, 18, W - 36, H - 36, INK, 1)
-    mx = 30           # page margin
-    right = W - mx    # right edge of the text area
-
-    # ---- masthead ----
-    put_centred(cv, W // 2, 36, "THE WORLD", 8, INK)
-    put_centred(cv, W // 2, 100, "FRIDAY, 27 NOVEMBER 2026", 2, RED)
-    put_text(cv, mx, 100, "No. 332", 2, GREY)
-    tag = "ONE DAY, ONE PAGE"
-    put_text(cv, right - glyph_width(tag, 2), 100, tag, 2, GREY)
-    cv.rule_h(mx, 126, right - mx, INK, 4)
-    cv.rule_h(mx, 134, right - mx, INK, 1)
-    put_centred(cv, W // 2, 142,
-                "ALL THE NEWS THAT IS THE DAY'S", 2, GREY)
-
-    # ---- lead story: oil and the widening Gulf war ----
-    put_text(cv, mx, 168, "THE GULF - OIL AT A MONTH'S HIGH", 2, RED)
-    put_text(cv, mx, 194, "BRENT NEARS $96", 4, INK)
-    put_text(cv, mx, 236, "AS GULF WAR WIDENS", 4, INK)
-    put_text(cv, mx, 282,
-             "Brent $96.19 on Friday after a $96.57 close.", 2, BLUE)
-    # picture on the right of the lead
-    pic_x, pic_w = 620, right - 620
-    pic_y, pic_h = 168, 240
-    draw_gulf(cv, pic_x, pic_y, pic_w, pic_h)
-    cv.border(pic_x, pic_y, pic_w, pic_h, INK, 2)
-    put_text(cv, pic_x + 10, 414, "THE STRAIT OF HORMUZ", 1, INK)
-    put_text(cv, pic_x + 10, 428, "BRENT $96.19 - WTI $85.41", 1, INK)
-    lead = ("Brent crude held near its November high on Friday at "
-            "$96.19 a barrel, after settling at $96.57, its best "
-            "close since 6 November. Houthi strikes on Saudi "
-            "refineries and mines in the Strait of Hormuz kept "
-            "supply fears alive. On Thursday a projectile hit "
-            "Aramco's Jazan refinery, killing a Nepalese worker, "
-            "and two tankers hit mines and caught fire. OPEC+ "
-            "meets on Sunday to set 2027 output.")
-    put_para(cv, mx, 312, lead, 560, 2, INK)
-    cv.rule_h(mx, 490, right - mx, INK, 2)
-
-    # ---- second row: two stories ----
-    y = 510
-    col_w = (right - mx - 24) // 2
-    x2 = mx + col_w + 24
-    story_block(
-        cv, mx, y, col_w,
-        "WASHINGTON - TARIFFS",
-        ["TRUMP STANDS FIRM", "ON TARIFFS"],
-        "The president reaffirms his tariffs despite voter "
-        "backlash, as Brazil condemns the new proposals and "
-        "leading economies call them unjust. A 17% levy on India "
-        "is among the measures in view.")
-    story_block(
-        cv, x2, y, col_w,
-        "PYONGYANG - ARMS",
-        ["KIM HALTS ARMS", "TO RUSSIA"],
-        "Ukrainian intelligence says Kim Jong Un has suspended "
-        "military aid to Moscow, a new sign of strain in the "
-        "wartime partnership.")
-    cv.rule_v(mx + col_w + 12, 510, 180, GREY, 1)
-    cv.rule_h(mx, 712, right - mx, INK, 2)
-
-    # ---- third row: three stories ----
-    y = 732
-    col3 = (right - mx - 48) // 3
-    x3b = mx + col3 + 24
-    x3c = mx + 2 * (col3 + 24)
-    story_block(
-        cv, mx, y, col3,
-        "BRUSSELS - EUROPE",
-        ["EU LEADERS MEET", "ON BUDGET"],
-        "Leaders meet for a second day over the $1.7 trillion "
-        "budget and a 45bn euro loan.")
-    story_block(
-        cv, x3b, y, col3,
-        "BELGRADE - VOTE",
-        ["SERBIA SETS", "EARLY VOTE"],
-        "Serbia sets 27 December for early presidential "
-        "elections, called amid a long political crisis.")
-    story_block(
-        cv, x3c, y, col3,
-        "KYIV - WAR",
-        ["UKRAINE HITS", "RUSSIAN BASES"],
-        "Kyiv says it hit a Russian Su-34 base in Volgograd "
-        "and a power plant in Nevinnomyssk.")
-    cv.rule_v(mx + col3 + 12, 732, 156, GREY, 1)
-    cv.rule_v(mx + 2 * col3 + 36, 732, 156, GREY, 1)
-    cv.rule_h(mx, 898, right - mx, INK, 2)
-
-    # ---- also today ----
-    y = 914
-    put_text(cv, mx, y, "ALSO ON 27 NOVEMBER", 2, RED)
-    y += 22
-    ticker = (
-        "Thai refinery blast injures seven - Estonia to shut its "
-        "rail border with Russia - Hong Kong marks a year since "
-        "the deadly tower fire - UN body backs Palestinian "
-        "recovery - Two held over a burglary at the Waleses' "
-        "country home.")
-    put_para(cv, mx, y, ticker, right - mx, 2, INK)
-    return cv
-
-
-# --------------------------------------------------------------- png -----
+# --- PNG writer ------------------------------------------------------
 def chunk(kind, data):
     out = struct.pack(">I", len(data)) + kind + data
     out += struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
     return out
 
 
-def encode_png(cv):
+def write_png(path):
     raw = bytearray()
-    for yy in range(cv.h):
-        raw.append(0)  # filter: none
-        raw += cv.px[yy * cv.w * 3:(yy + 1) * cv.w * 3]
-    ihdr = struct.pack(">IIBBBBB", cv.w, cv.h, 8, 2, 0, 0, 0)
+    for y in range(H):
+        raw.append(0)
+        start = y * W * 3
+        raw += CANVAS[start:start + W * 3]
     png = b"\x89PNG\r\n\x1a\n"
-    png += chunk(b"IHDR", ihdr)
+    png += chunk(b"IHDR", struct.pack(">IIBBBBB", W, H, 8, 2, 0, 0, 0))
     png += chunk(b"IDAT", zlib.compress(bytes(raw), 9))
     png += chunk(b"IEND", b"")
-    return png
+    with open(path, "wb") as f:
+        f.write(png)
+    return len(png)
+
+# --- page furniture --------------------------------------------------
+def draw_card(x, y, w, h, kicker, kcol, headline, body):
+    fill_rect(x, y, w, h, CREAM)
+    rect_outline(x, y, w, h, INK, 2)
+    draw_text(x + 12, y + 10, kicker, 2, kcol)
+    hy = y + 32
+    for line in wrap(headline, w - 24, 2):
+        draw_text(x + 12, hy, line, 2, INK)
+        hy += 17
+    para(x + 12, hy + 4, w - 24, body, 1, INK, leading=9)
+
+
+def draw_lead_illustration(x, y, w):
+    # sky, sun, clouds
+    fill_rect(x, y, w, 112, SKY)
+    disc(x + w - 70, y + 38, 24, GOLD)
+    fill_rect(x + 30, y + 22, 90, 14, WHITE)
+    fill_rect(x + 55, y + 36, 110, 12, WHITE)
+    fill_rect(x + w - 210, y + 70, 80, 12, WHITE)
+    # oil derrick
+    fill_rect(x + 48, y + 32, 10, 80, INK)
+    fill_rect(x + 138, y + 32, 10, 80, INK)
+    hline(x + 48, y + 52, 100, INK, 6)
+    hline(x + 48, y + 74, 100, INK, 6)
+    hline(x + 48, y + 94, 100, INK, 6)
+    fill_rect(x + 38, y + 24, 120, 10, INK)
+    tri(x + 82, y + 24, x + 98, y - 14, x + 114, y + 24, FLAME)
+    tri(x + 88, y + 24, x + 98, y + 2, x + 108, y + 24, RED)
+    # storage tank
+    fill_rect(x + 195, y + 72, 90, 40, GREY)
+    tri(x + 195, y + 72, x + 240, y + 48, x + 285, y + 72, INK)
+    # sea
+    fill_rect(x, y + 112, w, 100, SEA)
+    for wy in (y + 128, y + 152, y + 176, y + 196):
+        for sx in range(x + 12, x + w - 40, 64):
+            hline(sx, wy, 40, WHITE, 3)
+    # tanker
+    fill_rect(x + 302, y + 132, 240, 30, INK)
+    tri(x + 542, y + 132, x + 572, y + 147, x + 542, y + 162, INK)
+    fill_rect(x + 322, y + 112, 60, 20, RED)
+    fill_rect(x + 402, y + 107, 26, 25, GOLD)
+    fill_rect(x + 452, y + 117, 80, 15, TEAL)
+    disc(x + 415, y + 98, 7, GREY)
+    disc(x + 424, y + 86, 6, GREY)
+    disc(x + 432, y + 75, 5, WHITE)
+
+
+def draw_brief(x, y, w, h, kicker, headline, body, icon):
+    fill_rect(x, y, w, h, CREAM)
+    rect_outline(x, y, w, h, INK, 2)
+    draw_text(x + 14, y + 12, kicker, 2, RED)
+    hy = y + 34
+    for line in wrap(headline, w - 28, 2):
+        draw_text(x + 14, hy, line, 2, INK)
+        hy += 17
+    iy = hy + 8
+    if icon == "factory":
+        fill_rect(x + 14, iy + 18, 70, 26, NAVY)
+        fill_rect(x + 84, iy + 6, 14, 38, INK)
+        tri(x + 84, iy + 6, x + 91, iy - 12, x + 98, iy + 6, FLAME)
+        tri(x + 14, iy + 18, x + 49, iy - 2, x + 84, iy + 18, RED)
+    elif icon == "train":
+        fill_rect(x + 14, iy + 8, 96, 30, TEAL)
+        fill_rect(x + 26, iy + 16, 16, 12, WHITE)
+        fill_rect(x + 52, iy + 16, 16, 12, WHITE)
+        fill_rect(x + 78, iy + 16, 16, 12, WHITE)
+        hline(x + 8, iy + 42, 120, INK, 4)
+    else:  # house
+        fill_rect(x + 20, iy + 16, 84, 28, SAND)
+        tri(x + 14, iy + 16, x + 62, iy - 8, x + 110, iy + 16, RED)
+        fill_rect(x + 52, iy + 28, 20, 16, INK)
+    para(x + 14, iy + 56, w - 28, body, 2, INK, leading=18)
+
+
+def build():
+    new_canvas()
+    # masthead
+    disc(178, 63, 30, NAVY)
+    hline(148, 63, 60, WHITE, 3)
+    vline(178, 33, 60, WHITE, 3)
+    draw_text(247, 28, "THE WORLD", 10, INK)
+    hline(28, 108, 968, GOLD, 4)
+    hline(28, 114, 968, INK, 2)
+    draw_text_c(28, 124, 968, "FRIDAY 27 NOVEMBER 2026", 2, RED)
+    hline(28, 146, 968, INK, 2)
+
+    # lead panel
+    lx, ly, lw, lh = 28, 158, 620, 458
+    fill_rect(lx, ly, lw, lh, CREAM)
+    rect_outline(lx, ly, lw, lh, INK, 3)
+    draw_text(lx + 20, ly + 14, "GULF WAR - OIL", 2, RED)
+    hy = ly + 40
+    for line in wrap("BRENT NEAR $96 AS GULF WAR WIDENS", lw - 40, 4):
+        draw_text(lx + 20, hy, line, 4, INK)
+        hy += 38
+    para(lx + 20, hy + 10, lw - 40,
+         "A strike on the Jazan refinery and mine attacks on two "
+         "tankers in the Strait of Hormuz pushed Brent crude close "
+         "to $96 a barrel. OPEC+ meets on Sunday to weigh its "
+         "response as the war widens.", 2, INK, leading=18)
+    draw_lead_illustration(lx + 20, ly + 246, lw - 40)
+
+    # right column: five story cards
+    cx, cw = 668, 328
+    cards = [
+        ("TARIFFS", RED, "TRUMP STANDS FIRM ON TARIFFS",
+         "The president holds the line on duties despite market pressure and warnings from allies."),
+        ("RUSSIA", NAVY, "KIM HALTS ARMS TO RUSSIA",
+         "North Korea suspends weapons shipments to Moscow, a sharp turn in the war's supply chain."),
+        ("EUROPE", TEAL, "EU LEADERS MEET ON BUDGET",
+         "Leaders gather in Brussels to settle the bloc's next budget and aid for Ukraine."),
+        ("SERBIA", NAVY, "SERBIA SETS EARLY VOTE FOR 27 DEC",
+         "Belgrade calls a snap election for 27 December after weeks of street protests."),
+        ("UKRAINE", RED, "UKRAINE HITS RUSSIAN BASES",
+         "Kyiv's long-range strikes reach airfields and depots deep inside Russia."),
+    ]
+    cy = 158
+    for kicker, kcol, head, body in cards:
+        draw_card(cx, cy, cw, 90, kicker, kcol, head, body)
+        cy += 94
+
+    # world in brief
+    draw_text_c(28, 636, 968, "AROUND THE WORLD", 3, NAVY)
+    hline(28, 662, 968, INK, 2)
+    draw_brief(28, 676, 304, 208, "ASIA", "THAI BLAST, HK ANNIVERSARY",
+               "A blast hits a Thai refinery. Hong Kong marks a year since the tower fire.", "factory")
+    draw_brief(360, 676, 304, 208, "EUROPE", "ESTONIA SHUTS RAIL BORDER",
+               "Estonia closes its rail border with Russia. The UN backs Palestinian recovery.", "train")
+    draw_brief(692, 676, 304, 208, "BRITAIN", "BURGLARY AT ROYAL HOME",
+               "Police arrest suspects after a burglary at the Waleses' country home.", "house")
+
+    # ticker
+    hline(28, 898, 968, GOLD, 3)
+    fill_rect(28, 904, 968, 54, INK)
+    para(44, 913, 936,
+         "THAI REFINERY BLAST - ESTONIA CLOSES RAIL BORDER - HK TOWER-FIRE "
+         "ANNIVERSARY - UN BACKS PALESTINE RECOVERY - WALESES BURGLARY ARRESTS",
+         2, WHITE, leading=18)
+
+    # footer
+    draw_text_c(28, 974, 968, "THE WORLD - FRIDAY 27 NOVEMBER 2026", 2, GREY)
 
 
 def main():
-    out_dir = os.environ.get("MAKEFUN_OUTPUT_DIR", "/output")
+    out_dir = os.environ.get("MAKEFUN_OUTPUT_DIR", "out")
     os.makedirs(out_dir, exist_ok=True)
-    cv = build_page()
-    data = encode_png(cv)
+    build()
     path = os.path.join(out_dir, "entry.png")
-    with open(path, "wb") as fh:
-        fh.write(data)
-    print("wrote %s (%d bytes, %dx%d)" % (path, len(data), W, H))
+    size = write_png(path)
+    print("wrote %s (%d bytes)" % (path, size))
 
 
 if __name__ == "__main__":
